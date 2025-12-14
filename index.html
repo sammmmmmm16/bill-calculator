@@ -1,0 +1,608 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Go Dutch! 分帳計算器 (OCR版)</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Vue 3 -->
+    <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
+    <!-- Tesseract.js (OCR) -->
+    <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+    <!-- Font Awesome for Icons -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <style>
+        body { font-family: 'Segoe UI', Microsoft JhengHei, sans-serif; background-color: #f3f4f6; }
+        .card { @apply bg-white rounded-lg shadow-md p-4 mb-4; }
+        .input-std { @apply border border-gray-300 rounded px-2 py-1 w-full focus:outline-none focus:ring-2 focus:ring-blue-500; }
+        .btn { @apply px-3 py-1 rounded transition duration-200; }
+        .btn-blue { @apply bg-blue-500 text-white hover:bg-blue-600; }
+        .btn-green { @apply bg-green-500 text-white hover:bg-green-600; }
+        .btn-red { @apply bg-red-500 text-white hover:bg-red-600; }
+        .btn-gray { @apply bg-gray-200 text-gray-700 hover:bg-gray-300; }
+        .btn-purple { @apply bg-purple-500 text-white hover:bg-purple-600; }
+        
+        /* Loading Overlay */
+        .overlay { @apply fixed inset-0 bg-black bg-opacity-80 z-50 flex items-center justify-center flex-col text-white p-4 text-center; }
+    </style>
+</head>
+<body>
+
+<div id="app" class="max-w-2xl mx-auto p-4 pb-20">
+    
+    <!-- Loading Overlay -->
+    <div v-if="ocrState.isProcessing" class="overlay">
+        <div class="animate-spin rounded-full h-12 w-12 border-4 border-white border-t-transparent mb-4"></div>
+        <h3 class="text-xl font-bold mb-2">正在讀取帳單...</h3>
+        <p class="text-sm opacity-90 mb-4 font-mono">{{ ocrState.status }} ({{ (ocrState.progress * 100).toFixed(0) }}%)</p>
+        
+        <!-- Warning for Local File Protocol -->
+        <div v-if="isLocalFile" class="bg-red-900 bg-opacity-80 border border-red-500 p-4 rounded text-sm text-left max-w-sm mb-6">
+            <h4 class="font-bold text-red-200 mb-1"><i class="fas fa-exclamation-triangle mr-1"></i> 偵測到本機檔案執行 (file://)</h4>
+            <p class="text-gray-200 mb-2">
+                瀏覽器的安全機制通常會阻擋本機網頁下載 OCR 核心元件。這會導致進度條卡住。
+            </p>
+            <p class="text-yellow-300 font-bold">
+                如果一直卡住，請直接取消並使用手動輸入。
+            </p>
+        </div>
+
+        <div class="flex gap-4">
+            <button @click="cancelOCR" class="bg-gray-600 hover:bg-gray-500 text-white px-6 py-2 rounded transition">
+                取消
+            </button>
+            <button @click="cancelOCR" class="bg-blue-600 hover:bg-blue-500 text-white px-6 py-2 rounded transition font-bold shadow-lg">
+                <i class="fas fa-keyboard mr-2"></i>改用手動輸入
+            </button>
+        </div>
+    </div>
+
+    <!-- Header -->
+    <header class="mb-6 flex justify-between items-center">
+        <h1 class="text-2xl font-bold text-gray-800"><i class="fas fa-file-invoice-dollar mr-2"></i>分帳計算器</h1>
+        <div class="text-sm text-gray-500">純前端・無伺服器</div>
+    </header>
+
+    <!-- 1. 設定區域 (人員 & 服務費) -->
+    <section class="card border-l-4 border-blue-500">
+        <h2 class="font-bold text-lg mb-3 flex items-center justify-between">
+            <span><i class="fas fa-users mr-2"></i>參與人員 & 設定</span>
+            <button @click="showSettings = !showSettings" class="text-blue-500 text-sm underline">
+                {{ showSettings ? '收起' : '展開' }}
+            </button>
+        </h2>
+        
+        <div v-show="showSettings">
+            <!-- 服務費設定 -->
+            <div class="mb-4 flex items-center gap-2">
+                <label class="whitespace-nowrap font-medium">服務費/稅率 (%):</label>
+                <input type="number" v-model.number="serviceChargeRate" class="input-std w-24" placeholder="10">
+            </div>
+
+            <!-- 人員列表 -->
+            <div class="space-y-2">
+                <div v-for="(person, index) in people" :key="person.id" class="flex items-center gap-2">
+                    <input type="text" v-model="person.name" class="input-std flex-1" placeholder="輸入名字">
+                    <div class="relative">
+                        <span class="absolute left-2 top-1.5 text-gray-400 text-xs">已付</span>
+                        <input type="number" v-model.number="person.paid" class="input-std w-28 pl-10 text-right" placeholder="0">
+                    </div>
+                    <button @click="removePerson(index)" class="text-red-400 hover:text-red-600" v-if="people.length > 1">
+                        <i class="fas fa-times-circle"></i>
+                    </button>
+                </div>
+                <button @click="addPerson" class="btn btn-gray w-full mt-2 text-sm border-dashed border-2 border-gray-300">
+                    <i class="fas fa-plus mr-1"></i> 新增人員
+                </button>
+            </div>
+        </div>
+    </section>
+
+    <!-- 2. 帳單項目區域 -->
+    <section>
+        <div class="flex justify-between items-end mb-3">
+            <h2 class="font-bold text-lg text-gray-700"><i class="fas fa-list-ul mr-2"></i>消費項目</h2>
+            
+            <!-- OCR 按鈕 -->
+            <div>
+                <input type="file" id="ocrInput" accept="image/*" class="hidden" @change="handleImageUpload">
+                <button @click="triggerOCR" class="btn btn-purple text-sm shadow-sm">
+                    <i class="fas fa-camera mr-1"></i> 辨識帳單 (OCR)
+                </button>
+            </div>
+        </div>
+        
+        <div v-if="items.length === 0" class="text-center p-8 bg-gray-100 rounded-lg text-gray-400 border-2 border-dashed mb-4">
+            <i class="fas fa-receipt text-3xl mb-2"></i>
+            <p>還沒有項目，請手動新增或使用 OCR 拍照</p>
+        </div>
+
+        <div v-for="(item, index) in items" :key="item.id" class="card relative group">
+            <!-- 刪除按鈕 -->
+            <button @click="removeItem(index)" class="absolute top-2 right-2 text-gray-300 hover:text-red-500 p-1">
+                <i class="fas fa-trash"></i>
+            </button>
+
+            <!-- 項目基本資料 -->
+            <div class="flex gap-2 mb-2 pr-6">
+                <div class="flex-1">
+                    <label class="text-xs text-gray-500 block">品項名稱</label>
+                    <input type="text" v-model="item.name" class="input-std font-bold" placeholder="例如: 牛排">
+                </div>
+                <div class="w-28">
+                    <label class="text-xs text-gray-500 block">金額</label>
+                    <input type="number" v-model.number="item.price" class="input-std text-right text-blue-600 font-bold" placeholder="0">
+                </div>
+            </div>
+
+            <!-- 分攤模式切換 -->
+            <div class="bg-gray-50 p-2 rounded text-sm">
+                <div class="flex gap-2 mb-2 border-b border-gray-200 pb-2">
+                    <button 
+                        v-for="mode in splitModes" 
+                        :key="mode.val"
+                        @click="item.splitMode = mode.val"
+                        :class="['px-2 py-0.5 rounded text-xs', item.splitMode === mode.val ? 'bg-blue-500 text-white' : 'bg-gray-200 text-gray-600']"
+                    >
+                        {{ mode.label }}
+                    </button>
+                    <span class="ml-auto text-xs font-mono self-center" :class="Math.abs(item.price - getItemAllocatedTotal(item)) > 0.1 ? 'text-red-500' : 'text-green-500'">
+                        分配: {{ getItemAllocatedTotal(item).toFixed(0) }} / {{ item.price }}
+                    </span>
+                </div>
+
+                <!-- 模式 A: 均分 (勾選) -->
+                <div v-if="item.splitMode === 'equal'" class="flex flex-wrap gap-2">
+                    <label v-for="p in people" :key="p.id" class="flex items-center gap-1 cursor-pointer select-none bg-white border rounded px-2 py-1">
+                        <input type="checkbox" :value="p.id" v-model="item.selectedPeople">
+                        <span>{{ p.name }}</span>
+                    </label>
+                </div>
+
+                <!-- 模式 B: 指定金額 (輸入) -->
+                <div v-if="item.splitMode === 'fixed'" class="grid grid-cols-2 gap-2">
+                    <div v-for="p in people" :key="p.id" class="flex items-center gap-2">
+                        <span class="text-xs truncate w-16">{{ p.name }}</span>
+                        <input type="number" v-model.number="item.manualAmounts[p.id]" class="input-std text-xs text-right" placeholder="0">
+                    </div>
+                </div>
+
+                <!-- 模式 C: 比例/份數 (輸入) -->
+                <div v-if="item.splitMode === 'ratio'" class="grid grid-cols-2 gap-2">
+                    <div v-for="p in people" :key="p.id" class="flex items-center gap-2">
+                        <span class="text-xs truncate w-16">{{ p.name }}</span>
+                        <input type="number" v-model.number="item.ratios[p.id]" class="input-std text-xs text-right" placeholder="0">
+                        <span class="text-xs text-gray-400">份</span>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <button @click="addItem" class="btn btn-blue w-full shadow-lg py-3 font-bold mb-8">
+            <i class="fas fa-plus"></i> 新增消費項目
+        </button>
+    </section>
+
+    <!-- 3. 計算結果區域 -->
+    <section class="card border-t-4 border-green-500 bg-green-50">
+        <h2 class="font-bold text-lg mb-3"><i class="fas fa-calculator mr-2"></i>結算明細</h2>
+        
+        <!-- 總覽 -->
+        <div class="grid grid-cols-3 gap-2 text-center mb-4 text-sm">
+            <div class="bg-white p-2 rounded shadow-sm">
+                <div class="text-gray-500 text-xs">餐點總額</div>
+                <div class="font-bold">{{ totalBillAmount.toFixed(0) }}</div>
+            </div>
+            <div class="bg-white p-2 rounded shadow-sm">
+                <div class="text-gray-500 text-xs">服務費 ({{ serviceChargeRate }}%)</div>
+                <div class="font-bold text-orange-500">{{ totalServiceFee.toFixed(0) }}</div>
+            </div>
+            <div class="bg-white p-2 rounded shadow-sm border-2 border-green-200">
+                <div class="text-gray-500 text-xs">總應付</div>
+                <div class="font-bold text-green-600 text-lg">{{ grandTotal.toFixed(0) }}</div>
+            </div>
+        </div>
+
+        <!-- 個人明細表格 -->
+        <div class="overflow-x-auto mb-6">
+            <table class="w-full text-sm text-left">
+                <thead class="text-xs text-gray-500 bg-gray-100 uppercase border-b">
+                    <tr>
+                        <th class="px-2 py-2">姓名</th>
+                        <th class="px-2 py-2 text-right">餐費</th>
+                        <th class="px-2 py-2 text-right">服務費</th>
+                        <th class="px-2 py-2 text-right font-bold text-black">應付總額</th>
+                        <th class="px-2 py-2 text-right text-gray-400">已付</th>
+                        <th class="px-2 py-2 text-right">差額</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr v-for="res in settlementDetails" :key="res.id" class="border-b bg-white last:border-b-0">
+                        <td class="px-2 py-2 font-medium">{{ res.name }}</td>
+                        <td class="px-2 py-2 text-right">{{ res.baseShare.toFixed(1) }}</td>
+                        <td class="px-2 py-2 text-right text-gray-500">{{ res.serviceShare.toFixed(1) }}</td>
+                        <td class="px-2 py-2 text-right font-bold text-blue-600">{{ res.shouldPay.toFixed(1) }}</td>
+                        <td class="px-2 py-2 text-right text-gray-400">{{ res.paid.toFixed(0) }}</td>
+                        <td class="px-2 py-2 text-right font-bold" 
+                            :class="res.balance >= 0 ? 'text-green-500' : 'text-red-500'">
+                            {{ res.balance > 0 ? '+' : '' }}{{ res.balance.toFixed(1) }}
+                        </td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+
+        <!-- 轉帳建議 -->
+        <div v-if="transferPlan.length > 0">
+            <h3 class="font-bold text-gray-700 text-sm mb-2">💰 建議轉帳方案 (誰給誰錢):</h3>
+            <div class="bg-white rounded border border-gray-200 divide-y">
+                <div v-for="(plan, idx) in transferPlan" :key="idx" class="p-3 flex items-center justify-between text-sm">
+                    <div class="flex items-center gap-2">
+                        <span class="font-bold text-red-500">{{ plan.from }}</span>
+                        <i class="fas fa-arrow-right text-gray-300"></i>
+                        <span class="font-bold text-green-500">{{ plan.to }}</span>
+                    </div>
+                    <span class="font-bold bg-yellow-100 px-2 py-1 rounded text-yellow-800">
+                        ${{ plan.amount.toFixed(0) }}
+                    </span>
+                </div>
+            </div>
+        </div>
+        <div v-else class="text-center text-gray-400 text-sm p-4 bg-gray-50 rounded">
+            目前沒有需要轉帳的款項，或者收支已平衡。
+        </div>
+
+    </section>
+
+</div>
+
+<script>
+    const { createApp, ref, computed, watch, reactive, onMounted } = Vue;
+
+    createApp({
+        setup() {
+            // --- State ---
+            const showSettings = ref(true);
+            const serviceChargeRate = ref(10);
+            const worker = ref(null);
+            const ocrLanguage = ref('chi_tra+eng');
+            const isLocalFile = ref(false); // 偵測是否為 file://
+            
+            // OCR State
+            const ocrState = reactive({
+                isProcessing: false,
+                status: '初始化...',
+                progress: 0
+            });
+
+            // 預設人員
+            const people = ref([
+                { id: 1, name: 'Alice', paid: 0 },
+                { id: 2, name: 'Bob', paid: 0 },
+                { id: 3, name: 'Charlie', paid: 0 }
+            ]);
+
+            // 預設項目
+            const items = ref([
+                { 
+                    id: Date.now(), 
+                    name: '範例：豪華拼盤', 
+                    price: 300, 
+                    splitMode: 'equal', 
+                    selectedPeople: [1, 2], 
+                    manualAmounts: {},      
+                    ratios: {}              
+                }
+            ]);
+
+            const splitModes = [
+                { val: 'equal', label: '均分' },
+                { val: 'ratio', label: '比例' },
+                { val: 'fixed', label: '指定金額' }
+            ];
+
+            onMounted(() => {
+                // 檢查網址協議
+                isLocalFile.value = window.location.protocol === 'file:';
+            });
+
+            // --- Methods ---
+            
+            const triggerOCR = () => {
+                document.getElementById('ocrInput').click();
+            };
+
+            const cancelOCR = async () => {
+                if (worker.value) {
+                    try {
+                        await worker.value.terminate();
+                        worker.value = null;
+                    } catch (e) { console.error(e); }
+                }
+                ocrState.isProcessing = false;
+                ocrState.status = '已取消';
+                document.getElementById('ocrInput').value = ''; 
+            };
+            
+            const handleImageUpload = async (event) => {
+                const file = event.target.files[0];
+                if (!file) return;
+
+                ocrState.isProcessing = true;
+                ocrState.progress = 0;
+                ocrState.status = '初始化 Tesseract OCR...';
+
+                try {
+                    // 嘗試切換到 unpkg CDN，通常支援度較好
+                    // 並且如果是本地檔案，明確警告
+                    if(isLocalFile.value) {
+                        console.warn("Running from local file, OCR might be blocked by browser security policies.");
+                    }
+
+                    worker.value = await Tesseract.createWorker({
+                        // 改用 unpkg
+                        workerPath: 'https://unpkg.com/tesseract.js@5.0.0/dist/worker.min.js',
+                        corePath: 'https://unpkg.com/tesseract.js-core@5.0.0/tesseract-core.wasm.js',
+                        logger: m => {
+                            if (m.status === 'recognizing text') {
+                                ocrState.status = '正在辨識文字...';
+                                ocrState.progress = m.progress;
+                            } else if (m.status === 'loading tesseract core') {
+                                ocrState.status = '載入 OCR 核心 (如果卡住代表被瀏覽器阻擋)...';
+                            } else if (m.status === 'loading language traineddata') {
+                                ocrState.status = '下載語言包 (可能較久)...';
+                            } else {
+                                ocrState.status = m.status;
+                            }
+                        }
+                    });
+                    
+                    try {
+                        await worker.value.loadLanguage(ocrLanguage.value);
+                    } catch (langErr) {
+                         console.error("Language load failed:", langErr);
+                         throw new Error("語言包下載失敗。請檢查網路。");
+                    }
+
+                    await worker.value.initialize(ocrLanguage.value);
+                    
+                    const { data: { text } } = await worker.value.recognize(file);
+                    
+                    await worker.value.terminate();
+                    worker.value = null;
+
+                    parseReceiptText(text);
+                    
+                } catch (error) {
+                    console.error("OCR Error:", error);
+                    let msg = 'OCR 辨識失敗。';
+                    
+                    // 特殊錯誤處理
+                    if(isLocalFile.value) {
+                        msg += '\n\n【重要】您正在直接開啟 HTML 檔案 (file://)。\n瀏覽器安全機制通常會阻擋此模式下的 OCR 功能。\n\n解決方案：\n1. 請改用「手動輸入」。\n2. 或將檔案架設在本地伺服器 (Localhost) 上執行。';
+                    } else {
+                         if (error.message) msg += `\n原因：${error.message}`;
+                         msg += '\n\n請檢查網路連線，或改用手動輸入。';
+                    }
+                    
+                    alert(msg);
+                } finally {
+                    ocrState.isProcessing = false;
+                    event.target.value = '';
+                }
+            };
+
+            const parseReceiptText = (text) => {
+                console.log("Raw OCR Text:", text);
+                const lines = text.split('\n');
+                
+                const ignoreKeywords = ['小計', '總計', '合計', 'Total', 'Subtotal', 'Tax', 'Change', 'Cash', 'Credit', 'Visa', 'Master', '日期', '統編', '發票', '收銀機', '找零'];
+                
+                let count = 0;
+
+                lines.forEach(line => {
+                    const cleanLine = line.trim();
+                    if (!cleanLine) return;
+
+                    if (ignoreKeywords.some(kw => cleanLine.toLowerCase().includes(kw.toLowerCase()))) {
+                        return;
+                    }
+
+                    const match = cleanLine.match(/^(.*?)\s+([NT\$]*\s*[0-9,]+(\.[0-9]+)?)$/);
+
+                    if (match) {
+                        let name = match[1].trim();
+                        let priceStr = match[2].replace(/[NT\$,\s]/g, '');
+                        let price = parseFloat(priceStr);
+
+                        if (name.length < 1 || isNaN(price)) return;
+                        
+                        name = name.replace(/^[\d\.]+\s*/, ''); 
+
+                        addItem(name, price);
+                        count++;
+                    }
+                });
+
+                if (count === 0) {
+                    alert('辨識完成，但找不到相符的金額項目。\n\n可能原因：\n1. 照片不夠清晰\n2. 格式不符合「品名 + 價格」\n3. 瀏覽器安全性阻擋了完整功能');
+                } else {
+                    alert(`成功識別並新增了 ${count} 個項目！請檢查內容是否正確。`);
+                }
+            };
+
+            const addPerson = () => {
+                const id = Date.now();
+                people.value.push({ id, name: `User ${people.value.length + 1}`, paid: 0 });
+                items.value.forEach(item => {
+                    if (!(id in item.ratios)) item.ratios[id] = 0;
+                    if (!(id in item.manualAmounts)) item.manualAmounts[id] = 0;
+                });
+            };
+
+            const removePerson = (index) => {
+                const personId = people.value[index].id;
+                people.value.splice(index, 1);
+                items.value.forEach(item => {
+                    item.selectedPeople = item.selectedPeople.filter(id => id !== personId);
+                    delete item.ratios[personId];
+                    delete item.manualAmounts[personId];
+                });
+            };
+
+            const addItem = (name = '', price = 0) => {
+                const newId = Date.now() + Math.random(); 
+                const defaultRatios = {};
+                const defaultManuals = {};
+                people.value.forEach(p => {
+                    defaultRatios[p.id] = 0;
+                    defaultManuals[p.id] = 0;
+                });
+
+                items.value.push({
+                    id: newId,
+                    name: name,
+                    price: price,
+                    splitMode: 'equal',
+                    selectedPeople: people.value.map(p => p.id),
+                    manualAmounts: defaultManuals,
+                    ratios: defaultRatios
+                });
+            };
+
+            const removeItem = (index) => {
+                items.value.splice(index, 1);
+            };
+
+            const getItemAllocatedTotal = (item) => {
+                if (item.splitMode === 'equal') return item.price;
+                if (item.splitMode === 'fixed') {
+                    let sum = 0;
+                    for (let pid in item.manualAmounts) sum += (item.manualAmounts[pid] || 0);
+                    return sum;
+                }
+                if (item.splitMode === 'ratio') return item.price;
+                return 0;
+            };
+
+            // --- Computed Logic ---
+            const personItemDetails = computed(() => {
+                const result = {}; 
+                people.value.forEach(p => result[p.id] = 0);
+
+                items.value.forEach(item => {
+                    const price = item.price || 0;
+                    
+                    if (item.splitMode === 'equal') {
+                        const count = item.selectedPeople.length;
+                        if (count > 0) {
+                            const share = price / count;
+                            item.selectedPeople.forEach(pid => {
+                                if (result[pid] !== undefined) result[pid] += share;
+                            });
+                        }
+                    } else if (item.splitMode === 'fixed') {
+                        for (let pid in item.manualAmounts) {
+                            if (result[pid] !== undefined) result[pid] += (item.manualAmounts[pid] || 0);
+                        }
+                    } else if (item.splitMode === 'ratio') {
+                        let totalRatio = 0;
+                        for (let pid in item.ratios) totalRatio += (item.ratios[pid] || 0);
+                        if (totalRatio > 0) {
+                            for (let pid in item.ratios) {
+                                if (result[pid] !== undefined) {
+                                    const share = (item.ratios[pid] / totalRatio) * price;
+                                    result[pid] += share;
+                                }
+                            }
+                        }
+                    }
+                });
+                return result;
+            });
+
+            const totalBillAmount = computed(() => items.value.reduce((acc, item) => acc + (item.price || 0), 0));
+            const totalServiceFee = computed(() => totalBillAmount.value * (serviceChargeRate.value / 100));
+            const grandTotal = computed(() => totalBillAmount.value + totalServiceFee.value);
+
+            const settlementDetails = computed(() => {
+                return people.value.map(p => {
+                    const baseShare = personItemDetails.value[p.id] || 0;
+                    let serviceShare = 0;
+                    if (totalBillAmount.value > 0) {
+                        serviceShare = (baseShare / totalBillAmount.value) * totalServiceFee.value;
+                    }
+                    const shouldPay = baseShare + serviceShare;
+                    const balance = (p.paid || 0) - shouldPay;
+                    return {
+                        id: p.id,
+                        name: p.name,
+                        baseShare,
+                        serviceShare,
+                        shouldPay,
+                        paid: p.paid || 0,
+                        balance
+                    };
+                });
+            });
+
+            const transferPlan = computed(() => {
+                let debtors = [];
+                let creditors = [];
+                settlementDetails.value.forEach(p => {
+                    const val = Math.round(p.balance * 100) / 100;
+                    if (val < -0.01) debtors.push({ name: p.name, amount: -val });
+                    if (val > 0.01) creditors.push({ name: p.name, amount: val });
+                });
+
+                const plans = [];
+                let i = 0; 
+                let j = 0; 
+
+                while (i < debtors.length && j < creditors.length) {
+                    const debtor = debtors[i];
+                    const creditor = creditors[j];
+                    const transferAmount = Math.min(debtor.amount, creditor.amount);
+                    
+                    if (transferAmount > 0) {
+                        plans.push({ from: debtor.name, to: creditor.name, amount: transferAmount });
+                    }
+
+                    debtor.amount -= transferAmount;
+                    creditor.amount -= transferAmount;
+                    if (debtor.amount < 0.01) i++;
+                    if (creditor.amount < 0.01) j++;
+                }
+                return plans;
+            });
+
+            return {
+                showSettings,
+                people,
+                addPerson,
+                removePerson,
+                serviceChargeRate,
+                items,
+                addItem,
+                removeItem,
+                splitModes,
+                getItemAllocatedTotal,
+                totalBillAmount,
+                totalServiceFee,
+                grandTotal,
+                settlementDetails,
+                transferPlan,
+                triggerOCR,
+                handleImageUpload,
+                ocrState,
+                cancelOCR,
+                isLocalFile,
+                ocrLanguage
+            };
+        }
+    }).mount('#app');
+</script>
+
+</body>
+</html>
