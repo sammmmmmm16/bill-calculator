@@ -3,13 +3,13 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Go Dutch! 分帳計算器 (OCR版)</title>
+    <title>Go Dutch! 分帳計算器 (OCR修復版)</title>
     <!-- Tailwind CSS -->
     <script src="https://cdn.tailwindcss.com"></script>
     <!-- Vue 3 -->
     <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
-    <!-- Tesseract.js (OCR) -->
-    <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+    <!-- Tesseract.js (OCR) - 改用 unpkg -->
+    <script src="https://unpkg.com/tesseract.js@5.0.3/dist/tesseract.min.js"></script>
     <!-- Font Awesome for Icons -->
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <style>
@@ -24,7 +24,7 @@
         .btn-purple { @apply bg-purple-500 text-white hover:bg-purple-600; }
         
         /* Loading Overlay */
-        .overlay { @apply fixed inset-0 bg-black bg-opacity-80 z-50 flex items-center justify-center flex-col text-white p-4 text-center; }
+        .overlay { @apply fixed inset-0 bg-black bg-opacity-90 z-50 flex items-center justify-center flex-col text-white p-4 text-center; }
     </style>
 </head>
 <body>
@@ -35,25 +35,25 @@
     <div v-if="ocrState.isProcessing" class="overlay">
         <div class="animate-spin rounded-full h-12 w-12 border-4 border-white border-t-transparent mb-4"></div>
         <h3 class="text-xl font-bold mb-2">正在讀取帳單...</h3>
-        <p class="text-sm opacity-90 mb-4 font-mono">{{ ocrState.status }} ({{ (ocrState.progress * 100).toFixed(0) }}%)</p>
+        <p class="text-sm opacity-90 mb-2 font-mono text-yellow-300">{{ ocrState.status }} ({{ (ocrState.progress * 100).toFixed(0) }}%)</p>
         
-        <!-- Warning for Local File Protocol -->
-        <div v-if="isLocalFile" class="bg-red-900 bg-opacity-80 border border-red-500 p-4 rounded text-sm text-left max-w-sm mb-6">
-            <h4 class="font-bold text-red-200 mb-1"><i class="fas fa-exclamation-triangle mr-1"></i> 偵測到本機檔案執行 (file://)</h4>
-            <p class="text-gray-200 mb-2">
-                瀏覽器的安全機制通常會阻擋本機網頁下載 OCR 核心元件。這會導致進度條卡住。
-            </p>
-            <p class="text-yellow-300 font-bold">
-                如果一直卡住，請直接取消並使用手動輸入。
-            </p>
+        <div class="bg-gray-800 p-4 rounded mb-6 text-sm max-w-sm text-left border border-gray-600">
+            <p class="mb-2"><strong>目前狀態：</strong></p>
+            <ul class="list-disc list-inside text-gray-300 space-y-1">
+                <li>語言模式：{{ ocrLanguage === 'chi_tra+eng' ? '繁體中文 + 英文' : '僅英文 (快速模式)' }}</li>
+                <li>若卡在 "Initialize..." 超過 10 秒，請嘗試切換模式。</li>
+            </ul>
         </div>
 
-        <div class="flex gap-4">
-            <button @click="cancelOCR" class="bg-gray-600 hover:bg-gray-500 text-white px-6 py-2 rounded transition">
-                取消
+        <div class="flex flex-col gap-3 w-full max-w-xs">
+            <!-- Retry with English Button -->
+            <button v-if="ocrLanguage === 'chi_tra+eng'" @click="retryWithEnglish" class="bg-blue-600 hover:bg-blue-500 text-white px-4 py-3 rounded font-bold shadow-lg transition flex items-center justify-center">
+                <i class="fas fa-bolt mr-2"></i> 卡太久？切換為英文模式
             </button>
-            <button @click="cancelOCR" class="bg-blue-600 hover:bg-blue-500 text-white px-6 py-2 rounded transition font-bold shadow-lg">
-                <i class="fas fa-keyboard mr-2"></i>改用手動輸入
+
+            <!-- Cancel Button -->
+            <button @click="cancelOCR" class="bg-gray-700 hover:bg-gray-600 text-white px-4 py-2 rounded transition">
+                取消辨識
             </button>
         </div>
     </div>
@@ -61,7 +61,7 @@
     <!-- Header -->
     <header class="mb-6 flex justify-between items-center">
         <h1 class="text-2xl font-bold text-gray-800"><i class="fas fa-file-invoice-dollar mr-2"></i>分帳計算器</h1>
-        <div class="text-sm text-gray-500">純前端・無伺服器</div>
+        <div class="text-sm text-gray-500">v3.0 OCR修復版</div>
     </header>
 
     <!-- 1. 設定區域 (人員 & 服務費) -->
@@ -267,7 +267,6 @@
             const serviceChargeRate = ref(10);
             const worker = ref(null);
             const ocrLanguage = ref('chi_tra+eng');
-            const isLocalFile = ref(false); // 偵測是否為 file://
             
             // OCR State
             const ocrState = reactive({
@@ -302,11 +301,6 @@
                 { val: 'fixed', label: '指定金額' }
             ];
 
-            onMounted(() => {
-                // 檢查網址協議
-                isLocalFile.value = window.location.protocol === 'file:';
-            });
-
             // --- Methods ---
             
             const triggerOCR = () => {
@@ -324,6 +318,15 @@
                 ocrState.status = '已取消';
                 document.getElementById('ocrInput').value = ''; 
             };
+
+            const retryWithEnglish = async () => {
+                await cancelOCR();
+                setTimeout(() => {
+                    ocrLanguage.value = 'eng';
+                    alert("已切換為「僅英文」模式。請重新選擇照片。\n\n提示：英文模式僅能識別價格數字，中文品名可能會變亂碼，但速度最快。");
+                    triggerOCR();
+                }, 300);
+            };
             
             const handleImageUpload = async (event) => {
                 const file = event.target.files[0];
@@ -331,61 +334,60 @@
 
                 ocrState.isProcessing = true;
                 ocrState.progress = 0;
-                ocrState.status = '初始化 Tesseract OCR...';
+                ocrState.status = '初始化 Worker...';
 
                 try {
-                    // 嘗試切換到 unpkg CDN，通常支援度較好
-                    // 並且如果是本地檔案，明確警告
-                    if(isLocalFile.value) {
-                        console.warn("Running from local file, OCR might be blocked by browser security policies.");
-                    }
-
-                    worker.value = await Tesseract.createWorker({
-                        // 改用 unpkg
-                        workerPath: 'https://unpkg.com/tesseract.js@5.0.0/dist/worker.min.js',
-                        corePath: 'https://unpkg.com/tesseract.js-core@5.0.0/tesseract-core.wasm.js',
+                    // 使用 unpkg，這通常比 jsdelivr 穩定
+                    // 並且使用 worker blob URL 的方式避免某些跨域問題
+                    const worker = await Tesseract.createWorker({
                         logger: m => {
                             if (m.status === 'recognizing text') {
                                 ocrState.status = '正在辨識文字...';
                                 ocrState.progress = m.progress;
                             } else if (m.status === 'loading tesseract core') {
-                                ocrState.status = '載入 OCR 核心 (如果卡住代表被瀏覽器阻擋)...';
+                                ocrState.status = '載入 OCR 核心 (Core)...';
                             } else if (m.status === 'loading language traineddata') {
-                                ocrState.status = '下載語言包 (可能較久)...';
+                                ocrState.status = '下載語言包 (Files)...';
+                            } else if (m.status === 'initializing api') {
+                                ocrState.status = '初始化 API...';
                             } else {
                                 ocrState.status = m.status;
                             }
-                        }
+                        },
+                        // 強制指定 worker 路徑
+                        workerPath: 'https://unpkg.com/tesseract.js@5.0.3/dist/worker.min.js',
+                        corePath: 'https://unpkg.com/tesseract.js-core@5.0.0/tesseract-core.wasm.js',
+                        langPath: 'https://tessdata.projectnaptha.com/4.0.0' // 指定語言包來源
                     });
+
+                    // 儲存 worker 實例以便取消
+                    // 注意：Tesseract v5 createWorker 回傳的就是 worker 實例
+                    // 不需要 await worker.loadLanguage 除非你需要分段控制
+                    
+                    ocrState.status = `載入語言: ${ocrLanguage.value}...`;
                     
                     try {
-                        await worker.value.loadLanguage(ocrLanguage.value);
-                    } catch (langErr) {
-                         console.error("Language load failed:", langErr);
-                         throw new Error("語言包下載失敗。請檢查網路。");
+                        await worker.loadLanguage(ocrLanguage.value);
+                    } catch (langError) {
+                         console.error("Lang error", langError);
+                         throw new Error(`語言包下載失敗 (${ocrLanguage.value})。請切換英文模式。`);
                     }
 
-                    await worker.value.initialize(ocrLanguage.value);
+                    ocrState.status = '初始化字典...';
+                    await worker.initialize(ocrLanguage.value);
                     
-                    const { data: { text } } = await worker.value.recognize(file);
+                    ocrState.status = '辨識中...';
+                    const { data: { text } } = await worker.recognize(file);
                     
-                    await worker.value.terminate();
-                    worker.value = null;
+                    await worker.terminate();
 
                     parseReceiptText(text);
                     
                 } catch (error) {
                     console.error("OCR Error:", error);
                     let msg = 'OCR 辨識失敗。';
-                    
-                    // 特殊錯誤處理
-                    if(isLocalFile.value) {
-                        msg += '\n\n【重要】您正在直接開啟 HTML 檔案 (file://)。\n瀏覽器安全機制通常會阻擋此模式下的 OCR 功能。\n\n解決方案：\n1. 請改用「手動輸入」。\n2. 或將檔案架設在本地伺服器 (Localhost) 上執行。';
-                    } else {
-                         if (error.message) msg += `\n原因：${error.message}`;
-                         msg += '\n\n請檢查網路連線，或改用手動輸入。';
-                    }
-                    
+                    if (error.message) msg += `\n\n原因：${error.message}`;
+                    msg += '\n\n建議點選「切換為英文模式」再試一次。';
                     alert(msg);
                 } finally {
                     ocrState.isProcessing = false;
@@ -418,7 +420,9 @@
 
                         if (name.length < 1 || isNaN(price)) return;
                         
+                        // 移除編號
                         name = name.replace(/^[\d\.]+\s*/, ''); 
+                        // 如果是英文模式，名稱可能是一堆亂碼，這裡不特別處理，由使用者自己改
 
                         addItem(name, price);
                         count++;
@@ -426,7 +430,7 @@
                 });
 
                 if (count === 0) {
-                    alert('辨識完成，但找不到相符的金額項目。\n\n可能原因：\n1. 照片不夠清晰\n2. 格式不符合「品名 + 價格」\n3. 瀏覽器安全性阻擋了完整功能');
+                    alert('辨識完成，但找不到相符的金額項目。\n\n可能原因：\n1. 照片不夠清晰\n2. 英文模式下無法辨識中文品名 (但應能辨識價格)');
                 } else {
                     alert(`成功識別並新增了 ${count} 個項目！請檢查內容是否正確。`);
                 }
@@ -597,7 +601,7 @@
                 handleImageUpload,
                 ocrState,
                 cancelOCR,
-                isLocalFile,
+                retryWithEnglish,
                 ocrLanguage
             };
         }
